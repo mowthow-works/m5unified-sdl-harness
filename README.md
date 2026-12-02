@@ -1,65 +1,154 @@
 # m5unified-sdl-harness
 
-`M5Unified` / `M5GFX` + Arduino ベースの M5Stack（主に **CoreS3 / CoreS3 SE**）アプリケーションを、WSL2（Ubuntu + WSLg）上の公式 SDL2 バックエンドで高速ビルド＆ネイティブ実行するための汎用シミュレータ基盤です。
+M5Stack（主に CoreS3 / CoreS3 SE）向けに書いたアプリを、**実機に焼かずに PC の中でそのまま動かす**ための開発用シミュレータ基盤です。
 
-- 対象環境: WSL2（Ubuntu） + `libsdl2-dev` + CMake + Ninja
-- デフォルトターゲット設定: `M5GFX_BOARD=board_M5StackCoreS3SE`（320×240）, `M5GFX_SCALE=2`
-- ビルド出力先: WSL2 の Linux ファイルシステム側（既定 `~/build/m5unified-sdl-harness`）に配置し、Windows 側マウント配下での I/O ボトルネックを回避
+対象は `M5Unified` / `M5GFX` + Arduino ベースのアプリ。ビルドは WSL2（Ubuntu + WSLg）上で行い、公式 SDL2 バックエンドを使ってネイティブ実行します。
 
----
+## 何ができるか
 
-## ディレクトリ構成
+- **焼き込みなしで実行**：実機向けビルド（ESP-IDF で約17分）＋書き込みのサイクルを回さずに、PC 上で画面・音・入力の動作を確認できます
+- **速い開発ループ**：増分ビルドは実測で約3秒（後述）。直してすぐ見る、が成立します
+- **本物のデバッグ**：gdb のブレークポイント／ステップ実行、ASan・UBSan・TSan 等のサニタイザが使えます
+- **自動テスト**：ヘッドレス実行＋スクリーンショット撮影＋入力注入をスクリプト化でき、CTest で回帰テストを回せます
+- **実績**：ファミコンエミュレータ（M5StackNesEmu）をこの基盤に接続し、ゲーム（ツインビー等）が PC 上で動作することを確認済みです。実機コードの変更は2ファイルのみ（いずれも実機の挙動を変えない範囲）でした。接続方法は同リポジトリの `native_sim/` が参考実装になります
 
-- `CMakeLists.txt`: `M5GFX` / `M5Unified` の取得とネイティブ静的ライブラリ・サンプル・CTest 定義
-- `harness/include/m5_sdl_harness.hpp`: ハーネス公開ヘッダ（`display_mutex`, `save_screenshot_ppm`, `request_quit` 等）
-- `harness/src/sdl_main.cpp`: `lgfx::Panel_sdl::main()` を起動するランナー（`M5_SDL_AUTO_EXIT_MS` 対応）
-- `shims/include/`: Arduino / ESP32 / FreeRTOS / `SD` / `LittleFS` / `Preferences` / 仮想 I2C バス・各種スタブヘッダ
-- `shims/src/`: 汎用シム実装（`esp_shims.cpp`, `freertos_shims.cpp`, `fs_prefs_shims.cpp`, `virtual_i2c.cpp`）
-- `examples/minimal/main.cpp`: 320×240 描画・`M5.Speaker` 音声・マウス（タッチ）・キーボード入力の最小サンプル
-- `examples/thread_spike/main.cpp`: FreeRTOS キュー／ワーカースレッド描画の安全性検証スパイク
-- `examples/shim_demo/main.cpp`: Phase 2 全シム＋仮想 Faces Gamepad3＋PPM スクショの総合デモ／自己テスト
-- `scripts/build.sh`: WSL2 側ビルドディレクトリへ CMake + Ninja ビルドを行うヘルパー
+## 先に知っておいてほしいこと（できることの境界）
 
----
+これは ESP32 のチップを再現する「エミュレータ」ではありません。同じソースコードを PC 用にコンパイルし直し、画面・音・入力・OS の機能を互換レイヤー（シム）で受けて動かす仕組みです。そのため：
 
-## 依存ライブラリの取り込み方式と理由
+- アプリのロジック、画面の見た目、入力への反応は信用できます
+- 実機での速度（fps）、メモリ使用量（内部 RAM / PSRAM の圧迫）、タイミングのシビアな挙動、周辺機器の実物の癖は再現されません
+- **最終確認は実機で行ってください**。この基盤の役割は「実機確認の回数を減らすこと」です
 
-`CMakeLists.txt` では CMake の **`FetchContent`** を用いて以下をタグ固定で取得しています。
+## クイックスタート
 
-- `m5stack/M5GFX`: `0.3.0`
-- `m5stack/M5Unified`: `0.2.29`
-
-### 採用理由
-1. **再現性**: リポジトリ単体でバージョンが厳密に固定され、手動クローンや PlatformIO のグローバルキャッシュに依存せず誰でも同じ構成を再現できる。
-2. **ESP-IDF 用 `CMakeLists.txt` の回避**: 上流の `M5GFX` / `M5Unified` ルートの `CMakeLists.txt` は ESP-IDF（`register_component()`）向けであるため、`FetchContent_Populate` でソースのみを展開し、ネイティブ SDL2 用の静的ライブラリ（`m5gfx_sdl` / `m5unified_sdl`）として明示的に構成している。
-3. **ビルド速度**: 展開先とビルド成果物を WSL2 側（`~/build/m5unified-sdl-harness`）に置くため、2回目以降の configure / 増分ビルドは極めて高速に完了する。
-
----
-
-## 前提パッケージとビルド・実行手順（WSL2）
-
-### 1. 必要パッケージ（初回のみ）
+### 1. 必要パッケージ（初回のみ、WSL2 の Ubuntu で）
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y build-essential cmake ninja-build pkg-config libsdl2-dev
 ```
 
-### 2. ビルド（ビルド出力先は Linux 側 `~/build/...`）
+### 2. ビルド
 
 ```bash
 cd <repo-root>
 ./scripts/build.sh
 ```
 
-または直接 CMake を呼び出す場合：
+ビルド成果物は WSL2 の Linux 側（既定 `~/build/m5unified-sdl-harness`）に置かれます。Windows マウント配下でビルドすると I/O がボトルネックになるため、この配置が前提です。
+
+直接 CMake を呼ぶ場合は：
 
 ```bash
 cmake -S . -B ~/build/m5unified-sdl-harness -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build ~/build/m5unified-sdl-harness --parallel
 ```
 
-ASan / UBSan を有効にする場合：
+### 3. 実行
+
+最小サンプル（ウィンドウ表示・音・マウス＝タッチ・キー入力）：
+
+```bash
+~/build/m5unified-sdl-harness/m5_minimal_example
+```
+
+総合デモ（シム一式＋仮想 Faces Gamepad3 の確認）：
+
+```bash
+~/build/m5unified-sdl-harness/m5_shim_demo
+```
+
+ヘッドレス（画面なし・自動終了）のスモークテスト：
+
+```bash
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy M5_SDL_AUTO_EXIT_MS=1500 \
+  ~/build/m5unified-sdl-harness/m5_minimal_example
+```
+
+### 4. 自動テスト
+
+```bash
+ctest --test-dir ~/build/m5unified-sdl-harness --output-on-failure
+```
+
+## サンプル一覧
+
+| サンプル | 内容 |
+|---|---|
+| `examples/minimal` | 320×240 描画、`M5.Speaker` の音、マウス（タッチ）、矢印キー（BtnA/B/C/PWR）の最小構成 |
+| `examples/thread_spike` | FreeRTOS の Queue とワーカー描画の安全性を検証したスパイク（後述のスレッド設計指針の根拠） |
+| `examples/shim_demo` | Phase 2 の全シム＋仮想 Faces＋PPM スクリーンショットの総合デモ／自己テスト |
+
+## 自分のアプリを載せるには
+
+アプリ側の CMake から `m5_sdl_shims`（必要に応じて `m5_sdl_harness`）をリンクすると、次節のシムが使えるようになります。実例として M5StackNesEmu の `native_sim/`（接続レシピ一式）がそのまま参考になります。
+
+実機コードへの変更が必要になるのは例外的な箇所だけで、実際に NES エミュレータで必要だったのは、64bit 環境でのポインタ切り捨て修正など数箇所でした。
+
+## シムがカバーするもの
+
+実機コードを無改造〜最小修正で動かすための互換レイヤーです。
+
+- **仮想 I2C バス**：`m5::I2C_Class` をリンカの `--wrap` でフックし、登録済みアドレスへのアクセスを仮想デバイスへ振り分けます（未登録アドレスは元の実装へフォールバック）
+- **仮想 Faces Gamepad3**（I2C アドレス `0x08`）：既定で登録済み。キーボードと、自動テスト用のプログラム注入（`set_injected_mask()`）に対応
+- **メモリ**：`heap_caps_*` / `ps_malloc` 等の PSRAM 向け確保をホストのヒープへ割り当てます
+- **時間**：`esp_timer`、`millis()` / `micros()` / `delay()` 等
+- **FreeRTOS**：タスク（`xTaskCreate` / `xTaskCreatePinnedToCore`）、Queue、タイマー、遅延。コア指定は無視されます
+- **ストレージ・設定**：`SD` / `LittleFS` をローカルディレクトリへ、`Preferences` をローカルファイルへ対応付けます
+- **スタブ**：RMT LED（SK6812）、OTA / パーティション、DeepSleep、Wi-Fi / WebServer / DNS は「呼ばれても壊れない」互換スタブです。**本物の通信はしません**
+- **電源**：AXP2101 等は「存在しない」扱いになり、アプリ側の機種判定で安全にスキップされる想定です
+
+### Faces Gamepad3 のキーボード割り当て
+
+| 実機の入力 | キーボード |
+|---|---|
+| 十字キー | `WASD` / 矢印キー |
+| A ボタン | `Z` / `J` |
+| B ボタン | `X` / `K` |
+| SELECT | `Tab` / 右 `Shift` |
+| START | `Enter` / `Space` |
+
+## 環境変数
+
+| 環境変数 | 意味 |
+|---|---|
+| `M5_SDL_SD_ROOT` | `SD` のマウント先ディレクトリ（既定 `./sdcard`） |
+| `M5_SDL_FLASH_ROOT` | `LittleFS` のマウント先ディレクトリ（既定 `./flash`） |
+| `M5_SDL_PREFS_PATH` | `Preferences` の保存ファイル（既定 `./prefs.ini`） |
+| `M5_SDL_AUTO_EXIT_MS` | 指定ミリ秒後に自動終了する（ヘッドレス検証用） |
+| `M5_SDL_SCREENSHOT_OUT` | スクリーンショット（PPM）の保存先 |
+| `M5_SDL_SCRIPT` | 時刻指定スクリプト：スクリーンショット／パッド入力注入／終了を自動実行する（例は後述） |
+| `SDL_VIDEODRIVER` | `dummy` または `offscreen` でヘッドレス実行 |
+
+`M5_SDL_SCRIPT` の例（3.6秒でメニューを撮影 → Aボタンを注入 → 6秒でゲーム画面を撮影 → 終了）：
+
+```bash
+M5_SDL_SCRIPT="3600:shot:shot_menu.ppm;3800:pad:A;4000:pad:0;6000:shot:shot_game.ppm;6200:quit"
+```
+
+## ビルド時間の実測値
+
+測定環境：WSL2（Ubuntu、GCC 15.2.0、Ninja 1.13.2、SDL 2.32.10）、ビルド出力は Linux 側。
+
+| 対象 | 所要時間 |
+|---|---|
+| 公式 `PlatformIO_SDL` サンプルの初回ビルド | 22.07 秒 |
+| 本リポジトリの初回ビルド（configure 23 秒＋全ビルド） | 12 秒 |
+| 増分ビルド（最小サンプルを1ファイル変更） | **2.35 秒** |
+| 増分ビルド（総合デモ、シム群リンク込み） | **3.14 秒** |
+
+比較として、実機向け ESP-IDF ビルドは同等規模のファームで約17分（1,041秒）でした。
+
+## スレッド設計の指針（重要）
+
+SDL バックエンドの内部構造と実測（`examples/thread_spike`、ASan/TSan 併用）から得た結論です。アプリを載せるときはこの3点を守ってください。
+
+1. **SDL のイベント処理と画面更新は OS のメインスレッドが担当します**。タスク側でメインスレッドをブロックしないでください
+2. **描画は「1つのタスクが `M5.Display` を専有する」構成なら安全です**（実測で約61fps、競合なし）。NES エミュレータの displayTask 型の構成がこれにあたります
+3. **複数タスクから同時に描画する場合は排他が必要です**。`startWrite()`〜`endWrite()` の区間には内部の排他がないため、ハーネスが提供する `display_mutex()` で囲うか、描画を単一タスクへ集約してください。無保護の複数タスク描画では ThreadSanitizer でデータ競合が検出されています
+
+サニタイザを使う場合：
 
 ```bash
 cmake -S . -B ~/build/m5unified-sdl-harness-asan -G Ninja \
@@ -67,95 +156,24 @@ cmake -S . -B ~/build/m5unified-sdl-harness-asan -G Ninja \
 cmake --build ~/build/m5unified-sdl-harness-asan --parallel
 ```
 
-### 3. 実行（WSLg / ヘッドレス）
+※ ASan/UBSan 実行時は、上流 `M5GFX` 内部の既知の報告（終了時のバッファ未解放に対する LSan、未アラインメモリコピーに対する UBSan）が出ます。メモリ破壊の検証が目的なら `ASAN_OPTIONS=detect_leaks=0` を併用してください。
 
-WSLg 上でウィンドウと音声を出して動作確認する（マウスクリック／ドラッグで描画＋音、矢印キーで BtnA/B/C/PWR 反応）：
+## ディレクトリ構成
 
-```bash
-~/build/m5unified-sdl-harness/m5_minimal_example
-```
+- `CMakeLists.txt`：依存ライブラリの取得、静的ライブラリ・サンプル・CTest の定義
+- `harness/`：SDL ランナーと公開ヘッダ（`display_mutex`、`save_screenshot_ppm`、`request_quit` 等）
+- `shims/`：互換レイヤー（シム）のヘッダと実装
+- `examples/`：サンプル3種（前述）
+- `scripts/build.sh`：Linux 側ビルドディレクトリへビルドするヘルパー
 
-ヘッドレス（`dummy` ドライバ＋自動終了）でスモークテストする場合：
+## 依存ライブラリの取り込み方式
 
-```bash
-SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy M5_SDL_AUTO_EXIT_MS=1500 \
-  ~/build/m5unified-sdl-harness/m5_minimal_example
-```
+CMake の `FetchContent` でタグ固定して取得します（`M5GFX 0.3.0` / `M5Unified 0.2.29`）。
 
-Phase 2 総合デモ（WSLg 上で `WASD` / 矢印 / `Z` / `X` / `Tab` / `Enter` による Faces Gamepad3 表示を確認）：
-
-```bash
-~/build/m5unified-sdl-harness/m5_shim_demo
-```
-
-### 4. 自動テスト（CTest）
-
-```bash
-ctest --test-dir ~/build/m5unified-sdl-harness --output-on-failure
-```
-
----
-
-## ビルド時間の実測値（Phase 1）
-
-測定環境: WSL2 (Ubuntu, GCC 15.2.0, Ninja 1.13.2, SDL 2.32.10, `~/build/...` に出力)
-
-| 対象 | フェーズ | 所要時間 | 備考 |
-|---|---|---|---|
-| 公式 `M5Unified/examples/PlatformIO_SDL` (`board_M5StackCoreS3SE`) | 初回ビルド（`pio run -e native`） | **22.07 秒**（全体 23 秒） | PlatformIO venv 導入 22 秒、公式クローン 12 秒 |
-| 本リポジトリ（CMake + Ninja） | CMake configure（`FetchContent` 含む） | **23 秒** | `M5GFX 0.3.0` + `M5Unified 0.2.29` 取得含む |
-| 本リポジトリ（CMake + Ninja） | 初回全コンパイル・リンク（25 ステップ） | **12 秒** | `m5gfx_sdl` + `m5unified_sdl` + `m5_sdl_harness` + `m5_minimal_example` |
-| 本リポジトリ（CMake + Ninja） | **増分ビルド**（`examples/minimal/main.cpp` 編集後） | **2.345 秒（約 2.3 秒）** | 目標「数秒ビルド」を達成 |
-| 本リポジトリ（CMake + Ninja） | Phase 2 増分ビルド（`examples/shim_demo/main.cpp` 編集後） | **3.142 秒（約 3.1 秒）** | シム群リンク含む |
-
----
-
-## スレッドモデルの設計指針（Phase 1 スパイク結果）
-
-### `M5GFX` (`Panel_sdl`) の内部構造
-- OS のメインスレッドは `Panel_sdl::main()` 内で SDL イベント処理と `SDL_UpdateTexture` / `SDL_RenderPresent` のみを担当する。
-- アプリ側の `setup()` / `loop()`（`user_func`）自体が `SDL_CreateThread` で作られたサブスレッド上で動作する。
-- `M5.Display` のピクセル書き込みは SDL Video API を直接呼ばず、`_sdl_mutex` で保護された CPU メモリ上のフレームバッファへ書き込み、セマフォでメインスレッドへ更新通知する設計になっている。
-- ただし **`LGFXBase` / `IPanel` のトランザクション状態（`startWrite()` / `endWrite()` / `setWindow()` / `setCursor()` 等）にはスレッド間の排他が存在しない**。
-
-### スパイク実測結果（`examples/thread_spike/main.cpp`）
-
-`272×240` RGB565 フレームを Queue（サイズ 2、満杯時上書き）経由で転送し、Debug（WSLg 120 フレーム）、ASan/UBSan（90 フレーム）、ThreadSanitizer（60 フレーム）で比較した：
-
-| モード | 説明 | Debug 実行 (WSLg) | ASan/UBSan | ThreadSanitizer（新規データレース） |
-|---|---|---|---|---|
-| `main`（方式a） | `loop()` スレッドで Queue 受信＋描画＋HUD | **60.9 fps** (120f / 1971ms, drop 0) | 正常完走（終了時 `Panel_sdl` 内部 LSan のみ） | ベースラインと同等（追加レース **0 件**） |
-| `worker`（方式b） | 専用ワーカースレッドのみで直接描画（`loop()` は非描画） | **61.0 fps** (120f / 1967ms, drop 0) | 正常完走（同上） | ベースラインと同等（追加レース **0 件**） |
-| `worker_locked` | ワーカースレッド描画＋`loop()` HUD 描画（`std::mutex` で排他） | **60.9 fps** (120f / 1970ms, drop 0) | 正常完走（同上） | ベースラインと同等（追加レース **0 件**） |
-| `worker_unlocked` | ワーカースレッド描画＋`loop()` HUD 描画（**排他なし**） | 60.7 fps (120f / 1977ms, drop 0) | 正常完走（同上） | **`IPanel::startWrite` / `endWrite` に新規データレース発生** |
-
-※ ASan/UBSan 実行時は `M5GFX` の `Panel_sdl` が終了時に解放しない内部バッファに対する LeakSanitizer 報告、および `Panel_FrameBufferBase.inl` の未アラインコピーに対する UBSan 警告が出るため、CI 等でメモリ破壊のみ検証する場合は `ASAN_OPTIONS=detect_leaks=0` 等を併用する想定とする。
-
-### Phase 2（FreeRTOS シム）への設計指針
-1. **OS メインスレッドの専有維持**: `Panel_sdl::main()` に SDL イベント＆テクスチャ更新を任せ、`xTaskCreatePinnedToCore` シムで生成したタスク（`std::thread`）は OS メインスレッドをブロックしない。
-2. **単一描画タスク専有の許容**: 方式(b)のように **1 つの描画タスク（例：`displayTask`）だけが `M5.Display` を専有する設計**（ポーズ遷移時はタスクアイドル待ちする構成）であれば、ワーカースレッドからの直接描画でも安全かつ 60fps で動作する。
-3. **複数スレッド競合の防止**: 複数タスクまたは `loop()` から同時に `M5.Display` を呼ぶ場合は、`startWrite()`〜`endWrite()` や描画ブロック単位での **ディスプレイ排他ミューテックス**、あるいは方式(a)（単一スレッドへの描画キュー集約）を必須とする。
-4. **安全な終了順序**: アプリ終了・再起動時は、生成した全 FreeRTOS タスク／ワーカースレッドを停止・`join` してから `SDL_QUIT` を発行する。
-
----
-
-## Phase 2 汎用シム一覧と環境変数
-
-`m5_sdl_shims`（`m5_sdl_harness` 依存）をリンクすることで、以下を無改造〜最小修正で利用できます。
-
-| カテゴリ | 提供ファイル / シンボル | 動作概要・環境変数 |
-|---|---|---|
-| **仮想 I2C / Faces Gamepad3** | `shims/include/m5_virtual_i2c.hpp`<br>`shims/src/virtual_i2c.cpp` | `m5::I2C_Class` を `--wrap` フック。アドレス `0x08` に `FacesGamepad3`（`REG_MODEL_ID=0xD0 -> 0x03`, `REG_KEY=0x00 -> active-low`）を既定登録。PC キーボード（`WASD`/矢印, `Z`/`J`=A, `X`/`K`=B, `Tab`/`RShift`=SELECT, `Enter`/`Space`=START）および `set_injected_mask()` に対応 |
-| **メモリ（PSRAM）** | `shims/include/esp_heap_caps.h`<br>`shims/include/soc/soc_memory_layout.h` | `heap_caps_malloc` / `heap_caps_calloc` / `ps_malloc` 等をホストヒープへ割り当て。`esp_ptr_external_ram()` は非 `NULL` 時に `true` |
-| **タイマー・時間** | `shims/include/esp_timer.h`<br>`shims/include/Arduino.h`<br>`shims/include/rom/ets_sys.h` | `esp_timer_get_time`, `esp_timer_create`, `esp_timer_start_periodic`, `millis`, `micros`, `delay`, `ets_delay_us`, `log_printf`, `ESP`, `esp_restart` |
-| **FreeRTOS** | `shims/include/freertos/FreeRTOS.h`<br>`task.h`, `queue.h`, `timers.h` | `xTaskCreate` / `xTaskCreatePinnedToCore`, `vTaskDelay`, `xQueueCreate`, `xQueueSend`, `xQueueReceive`, `xQueuePeek`, `uxQueueMessagesWaiting` |
-| **ストレージ・設定** | `shims/include/FS.h`, `SD.h`, `LittleFS.h`, `SPI.h`, `Preferences.h` | `SD`（既定 `./sdcard`、環境変数 `M5_SDL_SD_ROOT`）、`LittleFS`（既定 `./flash`、環境変数 `M5_SDL_FLASH_ROOT`）、`Preferences`（既定 `./prefs.ini`、環境変数 `M5_SDL_PREFS_PATH`） |
-| **スタブ群** | `esp32-hal-rmt.h`, `esp_ota_ops.h`, `esp_partition.h`, `esp_sleep.h`, `WiFi.h`, `WebServer.h`, `DNSServer.h`, `lwip/sockets.h` | SK6812 RMT・OTA/Partition・DeepSleep・Wi-Fi/WebServer の互換スタブ |
-| **スクショ・自動終了** | `harness/include/m5_sdl_harness.hpp` | `m5_harness::save_screenshot_ppm()`（`M5_SDL_SCREENSHOT_OUT` 例示実装あり）、`M5_SDL_AUTO_EXIT_MS`、`SDL_VIDEODRIVER=dummy`（または `offscreen`） |
-
----
+上流の `CMakeLists.txt` は ESP-IDF 用のため、そのままでは使えません。`FetchContent_Populate` でソースだけを展開し、SDL2 用の静的ライブラリ（`m5gfx_sdl` / `m5unified_sdl`）としてこちらで構成しています。これにより、リポジトリ単体で同じバージョン構成を再現できます。
 
 ## License
 
 MIT License（詳細は `LICENSE` を参照）。
-取得するサードパーティライブラリ（`M5GFX`, `M5Unified`, `SDL2`）はそれぞれのライセンスに従います。
+
+取得するサードパーティライブラリ（`M5GFX`、`M5Unified`、`SDL2`）はそれぞれのライセンスに従います。
