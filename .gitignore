@@ -1,0 +1,13 @@
+# Build outputs
+build/
+.pio/
+
+# Generated captures / logs
+*.ppm
+*.png
+*.log
+
+# IDE / OS
+.vscode/
+.DS_Store
+Thumbs.db
