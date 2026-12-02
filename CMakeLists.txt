@@ -80,11 +80,38 @@ add_library(m5_sdl_harness STATIC
 target_include_directories(m5_sdl_harness PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/harness/include"
 )
-target_compile_features(m5_sdl_harness PUBLIC cxx_std_14)
+target_compile_features(m5_sdl_harness PUBLIC cxx_std_17)
 target_link_libraries(m5_sdl_harness PUBLIC m5unified_sdl)
 
+# Generic ESP32/Arduino/FreeRTOS/Storage/Virtual-I2C shims (kept separate from M5Unified/M5GFX build).
+add_library(m5_sdl_shims STATIC
+    shims/src/esp_shims.cpp
+    shims/src/freertos_shims.cpp
+    shims/src/fs_prefs_shims.cpp
+    shims/src/virtual_i2c.cpp
+    shims/src/virtual_vfs.cpp
+)
+target_include_directories(m5_sdl_shims PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/shims/include"
+)
+target_compile_features(m5_sdl_shims PUBLIC cxx_std_17)
+target_compile_options(m5_sdl_shims INTERFACE
+    "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include \"${CMAKE_CURRENT_SOURCE_DIR}/shims/include/Arduino.h\">"
+)
+target_link_libraries(m5_sdl_shims PUBLIC m5_sdl_harness)
+target_link_options(m5_sdl_shims PUBLIC
+    "-Wl,--wrap=_ZNK2m59I2C_Class12readRegisterEhhPhmj"
+    "-Wl,--wrap=_ZNK2m59I2C_Class13readRegister8Ehhj"
+    "-Wl,--wrap=_ZNK2m59I2C_Class13writeRegisterEhhPKhmj"
+    "-Wl,--wrap=_ZNK2m59I2C_Class14writeRegister8Ehhhj"
+    "-Wl,--wrap=_ZNK2m59I2C_Class6scanIDEhj"
+    "-Wl,--wrap=fopen"
+    "-Wl,--wrap=mkdir"
+    "-Wl,--wrap=stat"
+)
+
 if(M5_SDL_SANITIZERS)
-    foreach(_tgt m5gfx_sdl m5unified_sdl m5_sdl_harness)
+    foreach(_tgt m5gfx_sdl m5unified_sdl m5_sdl_harness m5_sdl_shims)
         target_compile_options(${_tgt} PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer -g)
         target_link_options(${_tgt} PUBLIC -fsanitize=address,undefined)
     endforeach()
@@ -99,3 +126,31 @@ add_executable(m5_thread_spike
     examples/thread_spike/main.cpp
 )
 target_link_libraries(m5_thread_spike PRIVATE m5_sdl_harness)
+
+add_executable(m5_shim_demo
+    examples/shim_demo/main.cpp
+)
+target_link_libraries(m5_shim_demo PRIVATE m5_sdl_shims)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_test(NAME minimal_headless COMMAND m5_minimal_example)
+    set_tests_properties(minimal_headless PROPERTIES
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;M5_SDL_AUTO_EXIT_MS=500"
+    )
+
+    add_test(NAME thread_spike_main COMMAND m5_thread_spike)
+    set_tests_properties(thread_spike_main PROPERTIES
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;SPIKE_MODE=main;SPIKE_FRAMES=30"
+    )
+
+    add_test(NAME thread_spike_worker COMMAND m5_thread_spike)
+    set_tests_properties(thread_spike_worker PROPERTIES
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;SPIKE_MODE=worker;SPIKE_FRAMES=30"
+    )
+
+    add_test(NAME shim_demo_headless COMMAND m5_shim_demo)
+    set_tests_properties(shim_demo_headless PROPERTIES
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;M5_SDL_DEMO_SELF_TEST=1;M5_SDL_SD_ROOT=${CMAKE_CURRENT_BINARY_DIR}/test_sd;M5_SDL_FLASH_ROOT=${CMAKE_CURRENT_BINARY_DIR}/test_flash;M5_SDL_PREFS_PATH=${CMAKE_CURRENT_BINARY_DIR}/test_prefs.ini;M5_SDL_SCREENSHOT_OUT=${CMAKE_CURRENT_BINARY_DIR}/shim_demo_320x240.ppm"
+    )
+endif()

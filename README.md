@@ -10,11 +10,14 @@
 
 ## ディレクトリ構成
 
-- `CMakeLists.txt`: `M5GFX` / `M5Unified` の取得とネイティブ静的ライブラリ・サンプル定義
-- `harness/include/m5_sdl_harness.hpp`: ハーネス公開ヘッダ
-- `harness/src/sdl_main.cpp`: `lgfx::Panel_sdl::main()` を起動する最小ランナー（`M5_SDL_AUTO_EXIT_MS` 対応）
+- `CMakeLists.txt`: `M5GFX` / `M5Unified` の取得とネイティブ静的ライブラリ・サンプル・CTest 定義
+- `harness/include/m5_sdl_harness.hpp`: ハーネス公開ヘッダ（`display_mutex`, `save_screenshot_ppm`, `request_quit` 等）
+- `harness/src/sdl_main.cpp`: `lgfx::Panel_sdl::main()` を起動するランナー（`M5_SDL_AUTO_EXIT_MS` 対応）
+- `shims/include/`: Arduino / ESP32 / FreeRTOS / `SD` / `LittleFS` / `Preferences` / 仮想 I2C バス・各種スタブヘッダ
+- `shims/src/`: 汎用シム実装（`esp_shims.cpp`, `freertos_shims.cpp`, `fs_prefs_shims.cpp`, `virtual_i2c.cpp`）
 - `examples/minimal/main.cpp`: 320×240 描画・`M5.Speaker` 音声・マウス（タッチ）・キーボード入力の最小サンプル
 - `examples/thread_spike/main.cpp`: FreeRTOS キュー／ワーカースレッド描画の安全性検証スパイク
+- `examples/shim_demo/main.cpp`: Phase 2 全シム＋仮想 Faces Gamepad3＋PPM スクショの総合デモ／自己テスト
 - `scripts/build.sh`: WSL2 側ビルドディレクトリへ CMake + Ninja ビルドを行うヘルパー
 
 ---
@@ -79,6 +82,18 @@ SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy M5_SDL_AUTO_EXIT_MS=1500 \
   ~/build/m5unified-sdl-harness/m5_minimal_example
 ```
 
+Phase 2 総合デモ（WSLg 上で `WASD` / 矢印 / `Z` / `X` / `Tab` / `Enter` による Faces Gamepad3 表示を確認）：
+
+```bash
+~/build/m5unified-sdl-harness/m5_shim_demo
+```
+
+### 4. 自動テスト（CTest）
+
+```bash
+ctest --test-dir ~/build/m5unified-sdl-harness --output-on-failure
+```
+
 ---
 
 ## ビルド時間の実測値（Phase 1）
@@ -91,6 +106,7 @@ SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy M5_SDL_AUTO_EXIT_MS=1500 \
 | 本リポジトリ（CMake + Ninja） | CMake configure（`FetchContent` 含む） | **23 秒** | `M5GFX 0.3.0` + `M5Unified 0.2.29` 取得含む |
 | 本リポジトリ（CMake + Ninja） | 初回全コンパイル・リンク（25 ステップ） | **12 秒** | `m5gfx_sdl` + `m5unified_sdl` + `m5_sdl_harness` + `m5_minimal_example` |
 | 本リポジトリ（CMake + Ninja） | **増分ビルド**（`examples/minimal/main.cpp` 編集後） | **2.345 秒（約 2.3 秒）** | 目標「数秒ビルド」を達成 |
+| 本リポジトリ（CMake + Ninja） | Phase 2 増分ビルド（`examples/shim_demo/main.cpp` 編集後） | **3.142 秒（約 3.1 秒）** | シム群リンク含む |
 
 ---
 
@@ -123,18 +139,19 @@ SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy M5_SDL_AUTO_EXIT_MS=1500 \
 
 ---
 
-## Phase 2 向け設計方針メモ
+## Phase 2 汎用シム一覧と環境変数
 
-Phase 2 で実装する汎用シム群は以下の設計方針に従う。
+`m5_sdl_shims`（`m5_sdl_harness` 依存）をリンクすることで、以下を無改造〜最小修正で利用できます。
 
-- **仮想 I2C バス**:
-  - I2C アドレス（`uint8_t addr`）をキーにした仮想デバイス登録 API を用意し、`M5.In_I2C` / `Wire` のトランザクションをアドレス別にディスパッチする。
-  - **Faces Gamepad3**（I2C アドレス `0x08` のレジスタ `0x00` / `0xD0` 読み取り）は、その仮想デバイス登録 API 上の 1 デバイスとして実装し、PC キーボード／SDL ゲームパッド入力へ割り当てる。
-- **`heap_caps` シム**:
-  - `heap_caps_malloc` / `heap_caps_calloc` 等において、`MALLOC_CAP_SPIRAM`（および `MALLOC_CAP_DMA` / `MALLOC_CAP_INTERNAL`）指定時はホスト側の通常ヒープ（`malloc` / `calloc`）へ割り当てる。
-  - `esp_ptr_external_ram()` 等の判定 API も整合させ、実機の PSRAM 前提の大きな ROM／フレームバッファ確保がそのまま無改造で通るようにする。
-- **ヘッドレス実行とスクリーンショット**:
-  - 自動テストや CI でのスクリーンショット取得は、SDL の **`SDL_VIDEODRIVER=dummy`**（または **`offscreen`**）および **`SDL_AUDIODRIVER=dummy`** の環境変数切替で対応する想定とする。
+| カテゴリ | 提供ファイル / シンボル | 動作概要・環境変数 |
+|---|---|---|
+| **仮想 I2C / Faces Gamepad3** | `shims/include/m5_virtual_i2c.hpp`<br>`shims/src/virtual_i2c.cpp` | `m5::I2C_Class` を `--wrap` フック。アドレス `0x08` に `FacesGamepad3`（`REG_MODEL_ID=0xD0 -> 0x03`, `REG_KEY=0x00 -> active-low`）を既定登録。PC キーボード（`WASD`/矢印, `Z`/`J`=A, `X`/`K`=B, `Tab`/`RShift`=SELECT, `Enter`/`Space`=START）および `set_injected_mask()` に対応 |
+| **メモリ（PSRAM）** | `shims/include/esp_heap_caps.h`<br>`shims/include/soc/soc_memory_layout.h` | `heap_caps_malloc` / `heap_caps_calloc` / `ps_malloc` 等をホストヒープへ割り当て。`esp_ptr_external_ram()` は非 `NULL` 時に `true` |
+| **タイマー・時間** | `shims/include/esp_timer.h`<br>`shims/include/Arduino.h`<br>`shims/include/rom/ets_sys.h` | `esp_timer_get_time`, `esp_timer_create`, `esp_timer_start_periodic`, `millis`, `micros`, `delay`, `ets_delay_us`, `log_printf`, `ESP`, `esp_restart` |
+| **FreeRTOS** | `shims/include/freertos/FreeRTOS.h`<br>`task.h`, `queue.h`, `timers.h` | `xTaskCreate` / `xTaskCreatePinnedToCore`, `vTaskDelay`, `xQueueCreate`, `xQueueSend`, `xQueueReceive`, `xQueuePeek`, `uxQueueMessagesWaiting` |
+| **ストレージ・設定** | `shims/include/FS.h`, `SD.h`, `LittleFS.h`, `SPI.h`, `Preferences.h` | `SD`（既定 `./sdcard`、環境変数 `M5_SDL_SD_ROOT`）、`LittleFS`（既定 `./flash`、環境変数 `M5_SDL_FLASH_ROOT`）、`Preferences`（既定 `./prefs.ini`、環境変数 `M5_SDL_PREFS_PATH`） |
+| **スタブ群** | `esp32-hal-rmt.h`, `esp_ota_ops.h`, `esp_partition.h`, `esp_sleep.h`, `WiFi.h`, `WebServer.h`, `DNSServer.h`, `lwip/sockets.h` | SK6812 RMT・OTA/Partition・DeepSleep・Wi-Fi/WebServer の互換スタブ |
+| **スクショ・自動終了** | `harness/include/m5_sdl_harness.hpp` | `m5_harness::save_screenshot_ppm()`（`M5_SDL_SCREENSHOT_OUT` 例示実装あり）、`M5_SDL_AUTO_EXIT_MS`、`SDL_VIDEODRIVER=dummy`（または `offscreen`） |
 
 ---
 
