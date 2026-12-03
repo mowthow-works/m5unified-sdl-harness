@@ -91,7 +91,7 @@ ctest --test-dir ~/build/m5unified-sdl-harness --output-on-failure
 実機コードを無改造〜最小修正で動かすための互換レイヤーです。
 
 - **仮想 I2C バス**：`m5::I2C_Class` をリンカの `--wrap` でフックし、登録済みアドレスへのアクセスを仮想デバイスへ振り分けます（未登録アドレスは元の実装へフォールバック）
-- **仮想 Faces Gamepad3**（I2C アドレス `0x08`）：既定で登録済み。キーボードと、自動テスト用のプログラム注入（`set_injected_mask()`）に対応
+- **仮想 Faces Gamepad3**（I2C アドレス `0x08`）：既定で登録済み。キーボード、物理ゲームパッド（`SDL_GameController` ホットプラグ対応）、自動テスト用のプログラム注入（`set_injected_mask()`）の論理 OR に対応
 - **メモリ**：`heap_caps_*` / `ps_malloc` 等の PSRAM 向け確保をホストのヒープへ割り当てます
 - **時間**：`esp_timer`、`millis()` / `micros()` / `delay()` 等
 - **FreeRTOS**：タスク（`xTaskCreate` / `xTaskCreatePinnedToCore`）、Queue、タイマー、遅延。コア指定は無視されます
@@ -99,15 +99,17 @@ ctest --test-dir ~/build/m5unified-sdl-harness --output-on-failure
 - **スタブ**：RMT LED（SK6812）、OTA / パーティション、DeepSleep、Wi-Fi / WebServer / DNS は「呼ばれても壊れない」互換スタブです。**本物の通信はしません**
 - **電源**：AXP2101 等は「存在しない」扱いになり、アプリ側の機種判定で安全にスキップされる想定です
 
-### Faces Gamepad3 のキーボード割り当て
+### Faces Gamepad3 のキー／ゲームパッド割り当て
 
-| 実機の入力 | キーボード |
-|---|---|
-| 十字キー | `WASD` / 矢印キー |
-| A ボタン | `Z` / `J` |
-| B ボタン | `X` / `K` |
-| SELECT | `Tab` / 右 `Shift` |
-| START | `Enter` / `Space` |
+| 実機の入力 | キーボード | ゲームパッド (`SDL_GameController`) |
+|---|---|---|
+| 十字キー | `WASD` / 矢印キー | D-Pad / 左スティック |
+| A ボタン | `Z` / `J` | `A` ボタン |
+| B ボタン | `X` / `K` | `B` / `X` ボタン |
+| SELECT | `Tab` / 右 `Shift` | `Back`（View / Select） |
+| START | `Enter` / `Space` | `Start`（Menu） |
+
+※ WSL2 上から USB ゲームパッドを使う場合は、Windows 側の管理者 PowerShell から `usbipd`（`usbipd-win`）でデバイスを WSL2 へアタッチしてください（Bluetooth パッド等でそのまま使いたい場合は Windows 側のキー変換ツールも利用できます）。
 
 ## 環境変数
 
@@ -116,6 +118,7 @@ ctest --test-dir ~/build/m5unified-sdl-harness --output-on-failure
 | `M5_SDL_SD_ROOT` | `SD` のマウント先ディレクトリ（既定 `./sdcard`） |
 | `M5_SDL_FLASH_ROOT` | `LittleFS` のマウント先ディレクトリ（既定 `./flash`） |
 | `M5_SDL_PREFS_PATH` | `Preferences` の保存ファイル（既定 `./prefs.ini`） |
+| `M5_SDL_ALLOW_RESIZE` | `1` を指定するとウィンドウのリサイズイベント（ドラッグ変更等）を許可。既定（未設定 / `0`）では WSLg クリック時に縮小する現象を防ぐため `SDL_WINDOWEVENT_RESIZED` を抑止（`1`〜`6` キーでの拡大率変更は常に有効） |
 | `M5_SDL_AUTO_EXIT_MS` | 指定ミリ秒後に自動終了する（ヘッドレス検証用） |
 | `M5_SDL_SCREENSHOT_OUT` | スクリーンショット（PPM）の保存先 |
 | `M5_SDL_SCRIPT` | 時刻指定スクリプト：スクリーンショット／パッド入力注入／終了を自動実行する（例は後述） |

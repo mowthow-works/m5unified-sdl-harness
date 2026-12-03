@@ -48,15 +48,18 @@ public:
     void set_injected_mask(uint8_t active_high_mask);
     uint8_t injected_mask() const;
 
-    // Enable/disable polling SDL keyboard state in addition to injected mask.
+    // Enable/disable polling SDL keyboard / GameController state in addition to injected mask.
     void set_keyboard_enabled(bool enabled);
+    void set_gamepad_enabled(bool enabled);
 
     bool read_register(uint8_t reg, uint8_t* out, size_t len) override;
 
 private:
     uint8_t read_sdl_keyboard_mask() const;
+    uint8_t read_sdl_gamepad_mask() const;
     uint8_t injected_mask_ = 0;
     bool keyboard_enabled_ = true;
+    bool gamepad_enabled_ = true;
     uint8_t last_reg_ = 0xFF;
 };
 

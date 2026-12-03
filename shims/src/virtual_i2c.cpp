@@ -2,8 +2,11 @@
 #include "m5_sdl_harness.hpp"
 
 #include <SDL.h>
+#include <algorithm>
 #include <array>
+#include <cstdio>
 #include <mutex>
+#include <vector>
 
 namespace m5_harness {
 namespace i2c {
@@ -64,6 +67,144 @@ void FacesGamepad3::set_keyboard_enabled(bool enabled) {
     keyboard_enabled_ = enabled;
 }
 
+void FacesGamepad3::set_gamepad_enabled(bool enabled) {
+    gamepad_enabled_ = enabled;
+}
+
+namespace {
+
+std::mutex& gc_mutex() {
+    static std::mutex mu;
+    return mu;
+}
+
+std::vector<SDL_GameController*>& gc_list() {
+    static std::vector<SDL_GameController*> list;
+    return list;
+}
+
+void open_controller_locked(int joystick_index) {
+    if (!SDL_IsGameController(joystick_index)) return;
+    SDL_GameController* gc = SDL_GameControllerOpen(joystick_index);
+    if (!gc) return;
+    SDL_Joystick* js = SDL_GameControllerGetJoystick(gc);
+    const SDL_JoystickID id = js ? SDL_JoystickInstanceID(js) : -1;
+    auto& list = gc_list();
+    for (SDL_GameController* existing : list) {
+        SDL_Joystick* ejs = SDL_GameControllerGetJoystick(existing);
+        if (ejs && SDL_JoystickInstanceID(ejs) == id) {
+            SDL_GameControllerClose(gc);
+            return;
+        }
+    }
+    list.push_back(gc);
+    const char* name = SDL_GameControllerName(gc);
+    std::printf("[i2c] GameController connected: %s (id=%d)\n", name ? name : "unknown", static_cast<int>(id));
+    std::fflush(stdout);
+}
+
+void close_controller_by_id_locked(SDL_JoystickID id) {
+    auto& list = gc_list();
+    auto it = std::remove_if(list.begin(), list.end(), [&](SDL_GameController* gc) {
+        SDL_Joystick* js = SDL_GameControllerGetJoystick(gc);
+        if (js && SDL_JoystickInstanceID(js) == id) {
+            const char* name = SDL_GameControllerName(gc);
+            std::printf("[i2c] GameController disconnected: %s (id=%d)\n", name ? name : "unknown", static_cast<int>(id));
+            std::fflush(stdout);
+            SDL_GameControllerClose(gc);
+            return true;
+        }
+        return false;
+    });
+    list.erase(it, list.end());
+}
+
+void shutdown_game_controllers() {
+    std::lock_guard<std::mutex> lk(gc_mutex());
+    auto& list = gc_list();
+    for (SDL_GameController* gc : list) {
+        SDL_GameControllerClose(gc);
+    }
+    list.clear();
+}
+
+int SDLCALL gc_event_watch(void* userdata, SDL_Event* ev) {
+    (void)userdata;
+    if (!ev) return 0;
+    if (ev->type == SDL_CONTROLLERDEVICEADDED) {
+        std::lock_guard<std::mutex> lk(gc_mutex());
+        open_controller_locked(ev->cdevice.which);
+    } else if (ev->type == SDL_CONTROLLERDEVICEREMOVED) {
+        std::lock_guard<std::mutex> lk(gc_mutex());
+        close_controller_by_id_locked(ev->cdevice.which);
+    }
+    return 0;
+}
+
+void ensure_game_controllers_initialized() {
+    static std::once_flag once;
+    std::call_once(once, []() {
+        if ((SDL_WasInit(SDL_INIT_GAMECONTROLLER) & SDL_INIT_GAMECONTROLLER) == 0) {
+            if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) != 0) {
+                std::printf("[i2c] SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) failed: %s\n", SDL_GetError());
+                std::fflush(stdout);
+                return;
+            }
+        }
+        SDL_GameControllerEventState(SDL_ENABLE);
+        {
+            std::lock_guard<std::mutex> lk(gc_mutex());
+            const int n = SDL_NumJoysticks();
+            for (int i = 0; i < n; ++i) {
+                open_controller_locked(i);
+            }
+        }
+        SDL_AddEventWatch(gc_event_watch, nullptr);
+        m5_harness::register_shutdown_hook(shutdown_game_controllers);
+    });
+}
+
+}  // namespace
+
+uint8_t FacesGamepad3::read_sdl_gamepad_mask() const {
+    if (!gamepad_enabled_) return 0;
+    ensure_game_controllers_initialized();
+    std::lock_guard<std::mutex> lk(gc_mutex());
+    static constexpr Sint16 kAxisThreshold = 12000;
+    uint8_t mask = 0;
+    for (SDL_GameController* gc : gc_list()) {
+        if (!gc || !SDL_GameControllerGetAttached(gc)) continue;
+        const Sint16 lx = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTX);
+        const Sint16 ly = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTY);
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_UP) || ly < -kAxisThreshold) {
+            mask |= BTN_UP;
+        }
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_DOWN) || ly > kAxisThreshold) {
+            mask |= BTN_DOWN;
+        }
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_LEFT) || lx < -kAxisThreshold) {
+            mask |= BTN_LEFT;
+        }
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_RIGHT) || lx > kAxisThreshold) {
+            mask |= BTN_RIGHT;
+        }
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_A)) {
+            mask |= BTN_A;
+        }
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_B) ||
+            SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_X)) {
+            mask |= BTN_B;
+        }
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_BACK)) {
+            mask |= BTN_SELECT;
+        }
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_START)) {
+            mask |= BTN_START;
+        }
+    }
+    return mask;
+}
+
 uint8_t FacesGamepad3::read_sdl_keyboard_mask() const {
     if (!keyboard_enabled_) return 0;
     int numkeys = 0;
@@ -94,7 +235,8 @@ bool FacesGamepad3::read_register(uint8_t reg, uint8_t* out, size_t len) {
         return true;
     }
     if (reg == kRegKey) {
-        const uint8_t active_high = static_cast<uint8_t>(injected_mask_ | read_sdl_keyboard_mask());
+        const uint8_t active_high = static_cast<uint8_t>(
+            injected_mask_ | read_sdl_keyboard_mask() | read_sdl_gamepad_mask());
         // Active-low polarity matching M5Faces hardware.
         out[0] = static_cast<uint8_t>(~active_high);
         for (size_t i = 1; i < len; ++i) out[i] = 0xFF;

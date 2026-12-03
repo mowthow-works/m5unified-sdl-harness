@@ -88,6 +88,19 @@ unsigned long auto_exit_ms() {
     return cached;
 }
 
+bool allow_window_resize() {
+    const char* val = std::getenv("M5_SDL_ALLOW_RESIZE");
+    return val && std::strcmp(val, "1") == 0;
+}
+
+int SDLCALL harness_event_filter(void* userdata, SDL_Event* ev) {
+    (void)userdata;
+    if (ev && ev->type == SDL_WINDOWEVENT && ev->window.event == SDL_WINDOWEVENT_RESIZED) {
+        return 0;
+    }
+    return 1;
+}
+
 void request_quit() {
     SDL_Event ev{};
     ev.type = SDL_QUIT;
@@ -202,6 +215,10 @@ int user_func(bool* running) {
             std::_Exit(0);
         }
     });
+
+    if (!m5_harness::allow_window_resize()) {
+        SDL_SetEventFilter(m5_harness::harness_event_filter, nullptr);
+    }
 
     setup();
     in_setup.store(false, std::memory_order_relaxed);
