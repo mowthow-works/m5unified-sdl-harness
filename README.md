@@ -12,15 +12,71 @@ M5Stack（主に CoreS3 / CoreS3 SE）向けに書いたアプリを、**実機�
 - **自動テスト**：ヘッドレス実行＋スクリーンショット撮影＋入力注入をスクリプト化でき、CTest で回帰テストを回せます
 - **実績**：ファミコンエミュレータ（M5StackNesEmu）をこの基盤に接続し、ゲーム（ツインビー等）が PC 上で動作することを確認済みです。実機コードの変更は2ファイルのみ（いずれも実機の挙動を変えない範囲）でした。接続方法は同リポジトリの `native_sim/` が参考実装になります
 
-## 先に知っておいてほしいこと（できることの境界）
+## 先に知っておいてほしいこと（できることの境界と制約）
 
-これは ESP32 のチップを再現する「エミュレータ」ではありません。同じソースコードを PC 用にコンパイルし直し、画面・音・入力・OS の機能を互換レイヤー（シム）で受けて動かす仕組みです。そのため：
+これは ESP32 のチップを再現する「エミュレータ」ではありません。同じソースコードを PC 用にコンパイルし直し、画面・音・入力・OS の機能を互換レイヤー（シム）で受けて動かす仕組みです。アプリのロジック、画面の見た目、入力への反応は信用できますが、ハードウェアに依存する部分には以下の制約があります。
 
-- アプリのロジック、画面の見た目、入力への反応は信用できます
-- 実機での速度（fps）、メモリ使用量（内部 RAM / PSRAM の圧迫）、タイミングのシビアな挙動、周辺機器の実物の癖は再現されません
-- **最終確認は実機で行ってください**。この基盤の役割は「実機確認の回数を減らすこと」です
+### 再現されないもの
+
+- **速度とタイミング**：CPU 速度、fps、割り込みの遅延、FreeRTOS のスケジューリング精度は再現されません。タスクの優先度とコア固定（`xTaskCreatePinnedToCore` のコア指定）は無視されます
+- **メモリの制約**：内部 RAM / PSRAM の容量と圧迫は再現されません。PSRAM 向けの確保はホストのヒープに割り当てられるため、メモリ不足の挙動は実機と異なります。タスクのスタックもホスト側の大きなサイズになるため、**実機の小さなスタックで起きるオーバーフローは PC では再現しません**
+- **電源まわり**：AXP2101 等の PMIC は「存在しない」ものとして扱われます。バッテリー残量・充電・スリープ／ディープスリープの挙動は実物ではありません
+- **実機そのものの動作**：実機用 `.bin` は動きません。書き込み、パーティション、OTA のレイアウトは対象外です
+
+### 挙動が実機と異なるもの
+
+- **通信**：Wi-Fi / WebServer はスタブで、本物の通信はしません。OTA も実際の書き込みは行いません
+- **入力**：タッチパネルはマウス、ボタンはキーボードで代用します。物理ゲームパッドは未対応です（WSL2 側の制約のため凍結中）。Faces 等の I2C デバイスは、レジスタ読み書きの意味だけを再現し、電気的なタイミングや実物の癖は再現しません
+- **音**：スピーカー出力は SDL 経由で、遅延や音質は実機（I2S）と異なります。マイク入力は未対応です
+- **ストレージ**：SD / LittleFS はローカルディレクトリへの対応付けです。速度、ファイルシステムの癖、抜き差しの挙動は再現しません
+- **LED**：RMT LED はスタブで、実際の発光はしません
+
+**最終確認は実機で行ってください**。この基盤の役割は「実機確認の回数を減らすこと」です。
 
 実機側の接続情報（コネクタ・バス・外付け LED 等）は [docs/REAL_DEVICE_GUIDE.md](docs/REAL_DEVICE_GUIDE.md) を参照してください。
+
+## アーキテクチャ
+
+上から下へ読むと、アプリが実機の代わりに何を通って PC で動くかが分かります。ハーネス本体とシム群が「実機のふり」をする層で、その下は全部 WSL2 上の SDL2 です。
+
+```mermaid
+flowchart TB
+    subgraph L1["アプリケーション層"]
+        App["ユーザーのアプリ（例：M5StackNesEmu）<br/>setup() / loop() ・ displayTask ・ faces_pad.cpp ・ SD / Preferences"]
+    end
+    subgraph L2["ライブラリ層"]
+        Libs["M5Unified / M5GFX（公式 SDL2 バックエンド）<br/>M5.Display ・ M5.Speaker ・ M5.BtnA/B/C ・ M5.In_I2C"]
+    end
+    subgraph L3["ハーネス層"]
+        Harness["実行基盤（m5_sdl_harness）<br/>sdl_main / Panel_sdl::main ・ display_mutex ・ save_screenshot_ppm ・ M5_SDL_SCRIPT"]
+        subgraph L3b["互換シム層"]
+            FreeRTOS["FreeRTOS シム<br/>タスク / Queue / vTaskDelay"]
+            I2C["仮想 I2C バス<br/>Faces Gamepad3（0x08）"]
+            Storage["ストレージ・設定<br/>SD / LittleFS / Preferences → ローカル"]
+            ESP["ESP32 / Arduino 基本<br/>esp_timer / heap_caps / esp_restart"]
+            VFS["仮想 VFS<br/>--wrap fopen / stat ・ /xip/ → ROM へ"]
+            Stubs["スタブ群<br/>RMT / Wi-Fi / OTA / 電源（通信はしない）"]
+        end
+    end
+    subgraph L4["ホスト層"]
+        Host["WSL2 + WSLg / SDL2<br/>ウィンドウ 320×240 ・ 音声 ・ キーボード / マウス"]
+    end
+
+    App --> Libs
+    Libs --> Harness
+    Harness --> FreeRTOS
+    Harness --> I2C
+    Harness --> Storage
+    Harness --> ESP
+    Harness --> VFS
+    Harness --> Stubs
+    FreeRTOS --> Host
+    I2C --> Host
+    Storage --> Host
+    ESP --> Host
+    VFS --> Host
+    Stubs --> Host
+```
 
 ## クイックスタート
 
@@ -93,7 +149,7 @@ ctest --test-dir ~/build/m5unified-sdl-harness --output-on-failure
 実機コードを無改造〜最小修正で動かすための互換レイヤーです。
 
 - **仮想 I2C バス**：`m5::I2C_Class` をリンカの `--wrap` でフックし、登録済みアドレスへのアクセスを仮想デバイスへ振り分けます（未登録アドレスは元の実装へフォールバック）
-- **仮想 Faces Gamepad3**（I2C アドレス `0x08`）：既定で登録済み。キーボード、物理ゲームパッド（`SDL_GameController` ホットプラグ対応）、自動テスト用のプログラム注入（`set_injected_mask()`）の論理 OR に対応
+- **仮想 Faces Gamepad3**（I2C アドレス `0x08`）：既定で登録済み。キーボードと、自動テスト用のプログラム注入（`set_injected_mask()`）に対応
 - **メモリ**：`heap_caps_*` / `ps_malloc` 等の PSRAM 向け確保をホストのヒープへ割り当てます
 - **時間**：`esp_timer`、`millis()` / `micros()` / `delay()` 等
 - **FreeRTOS**：タスク（`xTaskCreate` / `xTaskCreatePinnedToCore`）、Queue、タイマー、遅延。コア指定は無視されます
@@ -101,17 +157,15 @@ ctest --test-dir ~/build/m5unified-sdl-harness --output-on-failure
 - **スタブ**：RMT LED（SK6812）、OTA / パーティション、DeepSleep、Wi-Fi / WebServer / DNS は「呼ばれても壊れない」互換スタブです。**本物の通信はしません**
 - **電源**：AXP2101 等は「存在しない」扱いになり、アプリ側の機種判定で安全にスキップされる想定です
 
-### Faces Gamepad3 のキー／ゲームパッド割り当て
+### Faces Gamepad3 のキーボード割り当て
 
-| 実機の入力 | キーボード | ゲームパッド (`SDL_GameController`) |
-|---|---|---|
-| 十字キー | `WASD` / 矢印キー | D-Pad / 左スティック |
-| A ボタン | `Z` / `J` | `A` ボタン |
-| B ボタン | `X` / `K` | `B` / `X` ボタン |
-| SELECT | `Tab` / 右 `Shift` | `Back`（View / Select） |
-| START | `Enter` / `Space` | `Start`（Menu） |
-
-※ WSL2 上から USB ゲームパッドを使う場合は、Windows 側の管理者 PowerShell から `usbipd`（`usbipd-win`）でデバイスを WSL2 へアタッチしてください（Bluetooth パッド等でそのまま使いたい場合は Windows 側のキー変換ツールも利用できます）。
+| 実機の入力 | キーボード |
+|---|---|
+| 十字キー | `WASD` / 矢印キー |
+| A ボタン | `Z` / `J` |
+| B ボタン | `X` / `K` |
+| SELECT | `Tab` / 右 `Shift` |
+| START | `Enter` / `Space` |
 
 ## 環境変数
 
@@ -120,7 +174,6 @@ ctest --test-dir ~/build/m5unified-sdl-harness --output-on-failure
 | `M5_SDL_SD_ROOT` | `SD` のマウント先ディレクトリ（既定 `./sdcard`） |
 | `M5_SDL_FLASH_ROOT` | `LittleFS` のマウント先ディレクトリ（既定 `./flash`） |
 | `M5_SDL_PREFS_PATH` | `Preferences` の保存ファイル（既定 `./prefs.ini`） |
-| `M5_SDL_ALLOW_RESIZE` | `1` を指定するとウィンドウのリサイズイベント（ドラッグ変更等）を許可。既定（未設定 / `0`）では WSLg クリック時に縮小する現象を防ぐため `SDL_WINDOWEVENT_RESIZED` を抑止（`1`〜`6` キーでの拡大率変更は常に有効） |
 | `M5_SDL_AUTO_EXIT_MS` | 指定ミリ秒後に自動終了する（ヘッドレス検証用） |
 | `M5_SDL_SCREENSHOT_OUT` | スクリーンショット（PPM）の保存先 |
 | `M5_SDL_SCRIPT` | 時刻指定スクリプト：スクリーンショット／パッド入力注入／終了を自動実行する（例は後述） |
